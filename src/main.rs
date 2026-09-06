@@ -146,22 +146,23 @@ fn main() {
     // Canal para comunicar el icono de bandeja con el bucle
     let (tx, rx): (Sender<Command>, Receiver<Command>) = mpsc::channel();
 
-    // Menú
-    let paused_item = CheckMenuItem::with_id("pause", "Pausado", true, false, None);
-    let paused = match shared_config.lock() {
-        Ok(config) => config.paused,
+    // Obtiene el estado de pausa e intervalo
+    let (paused, current_interval) = match shared_config.lock() {
+        Ok(config) => (config.paused, config.interval_secs),
         Err(error) => {
             log_error(&format!("No se pudo acceder a la configuración: {error}"));
-            false
+            (false, 3600)
         }
     };
-    paused_item.set_checked(paused);
 
-    let interval_10s = MenuItem::with_id("interval_10s", "10 segundos", true, None);
-    let interval_1m = MenuItem::with_id("interval_1m", "1 minuto", true, None);
-    let interval_10m = MenuItem::with_id("interval_10m", "10 minutos", true, None);
-    let interval_30m = MenuItem::with_id("interval_30m", "30 minutos", true, None);
-    let interval_1h = MenuItem::with_id("interval_1h", "1 hora", true, None);
+    // Menú
+    let paused_item = CheckMenuItem::with_id("pause", "Pausado", true, paused, None);
+
+    let interval_10s = CheckMenuItem::with_id("interval_10s", "10 segundos", true, current_interval == 10, None);
+    let interval_1m  = CheckMenuItem::with_id("interval_1m",  "1 minuto", true, current_interval == 60, None);
+    let interval_10m = CheckMenuItem::with_id("interval_10m", "10 minutos", true, current_interval == 600, None);
+    let interval_30m = CheckMenuItem::with_id("interval_30m", "30 minutos", true, current_interval == 1800, None);
+    let interval_1h  = CheckMenuItem::with_id("interval_1h",  "1 hora", true, current_interval == 3600, None);
 
     let interval_submenu = Submenu::new("Intervalo", true);
     for item in [
@@ -192,6 +193,15 @@ fn main() {
     if let Err(error) = menu.append(&quit_item) {
         log_error(&format!("No se pudo añadir la opción de salida: {error:?}"));
     }
+
+    // Array con las opciones de intervalo
+    let interval_items = [
+        (interval_10s.clone(), 10),
+        (interval_1m.clone(), 60),
+        (interval_10m.clone(), 600),
+        (interval_30m.clone(), 1800),
+        (interval_1h.clone(), 3600),
+    ];
 
     // Hilo para manejar eventos del menú
     let config_notification = Arc::clone(&shared_config);
@@ -245,7 +255,7 @@ fn main() {
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
-            ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(50));
+            ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(150));
 
         if let Event::NewEvents(StartCause::Init) = event {
             // Crea el icono de bandeja cuando el ciclo de eventos ya está activo
@@ -280,11 +290,11 @@ fn main() {
                         log_error(&format!("No se pudo acceder a la configuración: {error}"))
                     }
                 },
-                "interval_10s" => actualizar_intervalo(&shared_config, &tx, 10),
-                "interval_1m" => actualizar_intervalo(&shared_config, &tx, 60),
-                "interval_10m" => actualizar_intervalo(&shared_config, &tx, 600),
-                "interval_30m" => actualizar_intervalo(&shared_config, &tx, 1800),
-                "interval_1h" => actualizar_intervalo(&shared_config, &tx, 3600),
+                "interval_10s" => actualizar_intervalo(&shared_config, &tx, 10, &interval_items),
+                "interval_1m" => actualizar_intervalo(&shared_config, &tx, 60, &interval_items),
+                "interval_10m" => actualizar_intervalo(&shared_config, &tx, 600, &interval_items),
+                "interval_30m" => actualizar_intervalo(&shared_config, &tx, 1800, &interval_items),
+                "interval_1h" => actualizar_intervalo(&shared_config, &tx, 3600, &interval_items),
                 "quit" => {
                     if let Err(error) = tx.send(Command::Quit) {
                         log_error(&format!("No se pudo detener el temporizador: {error}"));
@@ -298,11 +308,14 @@ fn main() {
     });
 }
 
-fn actualizar_intervalo(config: &Arc<Mutex<Config>>, tx: &Sender<Command>, segundos: u64) {
+fn actualizar_intervalo(config: &Arc<Mutex<Config>>, tx: &Sender<Command>, segundos: u64, items: &[(CheckMenuItem, u64)]) {
     match config.lock() {
         Ok(mut config) => {
             config.interval_secs = segundos;
             config.save();
+            for (item, seg) in items {
+                item.set_checked(*seg == segundos); // Marca valor seleccionado
+            }
             if let Err(error) = tx.send(Command::Wake) {
                 log_error(&format!("No se pudo actualizar el temporizador: {error}"));
             }
